@@ -71,21 +71,35 @@ jobs:
           set -euo pipefail
           repo_args=(--repository-name "$ECR_REPOSITORY" --region "$AWS_REGION")
 
-          # Tagged images other than latest, deleted by tag so an image that also has latest is kept
+          # Deletes a JSON array of image IDs in batches of 100. batch-delete-image exits 0 even when
+          # it refuses an image, so every refusal is printed.
+          delete_ids() {
+            local ids=$1 batch result
+            while read -r batch; do
+              result=$(aws ecr batch-delete-image "${repo_args[@]}" --image-ids "$batch")
+              echo "$result" | jq -r '.failures[] | "Not deleted: \(.imageId.imageTag // .imageId.imageDigest) (\(.failureCode))"'
+            done < <(echo "$ids" | jq -c '[range(0; length; 100) as $i | .[$i:$i+100]][]')
+          }
+
+          # 1. Tagged images other than latest, deleted by tag so an image that also has latest is kept
           tagged=$(aws ecr list-images "${repo_args[@]}" \
             --query "imageIds[?imageTag && imageTag != 'latest'].{imageTag: imageTag}" \
             --output json)
+          delete_ids "$tagged"
 
-          # Untagged images, left behind when latest moved to a newer build; deleted by digest
-          untagged=$(aws ecr list-images "${repo_args[@]}" --filter tagStatus=UNTAGGED \
-            --query 'imageIds[].{imageDigest: imageDigest}' \
-            --output json)
-
-          for ids in "$tagged" "$untagged"; do
-            # batch-delete-image accepts at most 100 image IDs per call
-            while read -r batch; do
-              aws ecr batch-delete-image "${repo_args[@]}" --image-ids "$batch"
-            done < <(echo "$ids" | jq -c '[range(0; length; 100) as $i | .[$i:$i+100]][]')
+          # 2. Untagged images, left behind when latest moved to a newer build. An image index is
+          # refused while it refers to its child images, and it only becomes deletable once the
+          # step above has removed its tag, so list again and retry. Stop when nothing is left or
+          # a pass removed nothing (children of the live latest index are refused by design).
+          previous=-1
+          for _ in 1 2 3; do
+            untagged=$(aws ecr list-images "${repo_args[@]}" --filter tagStatus=UNTAGGED \
+              --query 'imageIds[].{imageDigest: imageDigest}' --output json)
+            count=$(echo "$untagged" | jq 'length')
+            [ "$count" -eq 0 ] && break
+            [ "$previous" -ge 0 ] && [ "$count" -ge "$previous" ] && break
+            previous=$count
+            delete_ids "$untagged"
           done
 
       - name: Set up Docker Buildx
