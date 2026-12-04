@@ -22,6 +22,7 @@ The main artifact is the workflow. Any change to its inputs, secrets, outputs, o
 - `workflow_call` inputs only support `string`, `boolean`, and `number`. There is no `choice` type. Use `string` and validate in a step if a value must be restricted.
 - A reusable workflow can only use permissions the caller grants. Keep `id-token: write` and `contents: read` declared, and say in the README that callers must grant them.
 - The image is tagged with `${{ github.sha }}` and `latest` in the ECR repository. Keep both tags unless the user asks to change them.
+- The "Delete old images (keep latest)" step runs before the build and deletes every tagged image except `latest`, plus untagged images. Keep it before the push step. It needs `ecr:ListImages` and `ecr:BatchDeleteImage`, which the README lists as prerequisites. Delete by tag, not digest, so an image that also has `latest` survives.
 - The registry is read from the `amazon-ecr-login` step output. Do not build the registry URI by hand.
 - Build caching uses `type=gha`. Keep it unless the user asks to change it.
 - When you add, rename, or remove an input or secret, update all of these together: the `on.workflow_call` block, the README inputs table and caller example, and this file.

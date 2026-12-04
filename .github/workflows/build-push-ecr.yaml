@@ -63,6 +63,31 @@ jobs:
         id: ecr-login
         uses: aws-actions/amazon-ecr-login@v2
 
+      - name: Delete old images (keep latest)
+        env:
+          ECR_REPOSITORY: ${{ inputs.ecr_repository }}
+          AWS_REGION: ${{ inputs.aws_region }}
+        run: |
+          set -euo pipefail
+          repo_args=(--repository-name "$ECR_REPOSITORY" --region "$AWS_REGION")
+
+          # Tagged images other than latest, deleted by tag so an image that also has latest is kept
+          tagged=$(aws ecr list-images "${repo_args[@]}" \
+            --query "imageIds[?imageTag && imageTag != 'latest'].{imageTag: imageTag}" \
+            --output json)
+
+          # Untagged images, left behind when latest moved to a newer build; deleted by digest
+          untagged=$(aws ecr list-images "${repo_args[@]}" --filter tagStatus=UNTAGGED \
+            --query 'imageIds[].{imageDigest: imageDigest}' \
+            --output json)
+
+          for ids in "$tagged" "$untagged"; do
+            # batch-delete-image accepts at most 100 image IDs per call
+            while read -r batch; do
+              aws ecr batch-delete-image "${repo_args[@]}" --image-ids "$batch"
+            done < <(echo "$ids" | jq -c '[range(0; length; 100) as $i | .[$i:$i+100]][]')
+          done
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 

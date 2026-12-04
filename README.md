@@ -45,12 +45,15 @@ The workflow runs one job, `build-and-push`, on the runner given by `runner`. It
 1. Checks out the calling repository.
 2. Assumes the IAM role in the `AWS_ROLE_ARN` secret through GitHub OIDC, in the region given by `aws_region`.
 3. Logs in to Amazon ECR.
-4. Sets up Docker Buildx.
-5. Builds the image from `context` using `dockerfile` for `platforms`, then pushes two tags to the ECR repository `ecr_repository`:
+4. Deletes every other image in the ECR repository `ecr_repository`: tagged images other than `latest`, and untagged images. Only the `latest` image is kept.
+5. Sets up Docker Buildx.
+6. Builds the image from `context` using `dockerfile` for `platforms`, then pushes two tags to the ECR repository `ecr_repository`:
    - `<registry>/<ecr_repository>:<commit SHA>`
    - `<registry>/<ecr_repository>:latest`
 
 Build layers are cached in GitHub Actions cache (`type=gha`).
+
+**Warning:** step 4 deletes images on every run, so each build removes the previous build's images from the repository. Any consumer that pulls an older image by its commit SHA will fail once that image is gone.
 
 ---
 
@@ -103,7 +106,7 @@ Before the workflow can run successfully:
 - **ECR repository:** the repository named by `ecr_repository` must already exist in the account and region. The workflow pushes to it and does not create it.
 - **Dockerfile:** the file at `dockerfile` must exist in the calling repository, and `context` must contain everything it copies.
 - **OIDC trust:** the IAM role in `AWS_ROLE_ARN` must trust GitHub's OIDC provider for the calling repository.
-- **IAM permissions:** the role needs `ecr:GetAuthorizationToken` and, on the repository, `ecr:BatchCheckLayerAvailability`, `ecr:InitiateLayerUpload`, `ecr:UploadLayerPart`, `ecr:CompleteLayerUpload`, and `ecr:PutImage`.
+- **IAM permissions:** the role needs `ecr:GetAuthorizationToken` and, on the repository, `ecr:BatchCheckLayerAvailability`, `ecr:InitiateLayerUpload`, `ecr:UploadLayerPart`, `ecr:CompleteLayerUpload`, `ecr:PutImage`, `ecr:ListImages`, and `ecr:BatchDeleteImage`.
 
 ---
 
