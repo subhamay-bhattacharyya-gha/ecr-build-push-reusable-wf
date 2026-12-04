@@ -4,14 +4,11 @@ run-name: Build and Push Docker Image to ECR by ${{ github.actor }}
 on:
   workflow_call:
     inputs:
-      aws_account_id:
-        description: AWS account ID that owns the ECR repository
-        required: true
+      environment:
+        description: GitHub environment the job runs in. Supplies vars.AWS_REGION and gates the job's protection rules
+        required: false
         type: string
-      aws_region:
-        description: AWS region of the ECR repository
-        required: true
-        type: string
+        default: "ci"
       ecr_repository:
         description: ECR repository name (not the full URI)
         required: true
@@ -36,10 +33,6 @@ on:
         required: false
         type: string
         default: "ubuntu-24.04-arm"
-    secrets:
-      AWS_ROLE_ARN:
-        description: IAM role ARN the workflow assumes via OIDC
-        required: true
 
 permissions:
   contents: read
@@ -48,6 +41,10 @@ permissions:
 jobs:
   build-and-push:
     runs-on: ${{ inputs.runner }}
+    environment: ${{ inputs.environment }}
+    env:
+      AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+      AWS_OIDC_ROLE_NAME: ${{ vars.AWS_OIDC_ROLE_NAME }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
@@ -55,9 +52,9 @@ jobs:
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v6
         with:
-          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          role-to-assume: arn:aws:iam::${{ env.AWS_ACCOUNT_ID }}:role/${{ env.AWS_OIDC_ROLE_NAME }}
           role-session-name: github-${{ github.run_id }}
-          aws-region: ${{ inputs.aws_region }}
+          aws-region: ${{ vars.AWS_REGION }}
 
       - name: Log in to Amazon ECR
         id: ecr-login
@@ -66,7 +63,7 @@ jobs:
       - name: Delete old images (keep latest)
         env:
           ECR_REPOSITORY: ${{ inputs.ecr_repository }}
-          AWS_REGION: ${{ inputs.aws_region }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
         run: |
           set -euo pipefail
           repo_args=(--repository-name "$ECR_REPOSITORY" --region "$AWS_REGION")

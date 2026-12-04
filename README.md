@@ -26,7 +26,6 @@ A reusable GitHub Actions workflow that builds a Docker image from the calling r
 - [What it does](#what-it-does)
 - [Workflow: `build-push-ecr.yaml`](#workflow-build-push-ecryaml)
 - [Inputs](#inputs)
-- [Secrets](#secrets)
 - [Outputs](#outputs)
 - [Permissions](#permissions)
 - [Prerequisites](#prerequisites)
@@ -43,7 +42,7 @@ A reusable GitHub Actions workflow that builds a Docker image from the calling r
 The workflow runs one job, `build-and-push`, on the runner given by `runner`. It:
 
 1. Checks out the calling repository.
-2. Assumes the IAM role in the `AWS_ROLE_ARN` secret through GitHub OIDC, in the region given by `aws_region`.
+2. Assumes the IAM role `arn:aws:iam::<AWS_ACCOUNT_ID>:role/<AWS_OIDC_ROLE_NAME>` through GitHub OIDC, in the region given by `AWS_REGION`. All three values come from the GitHub environment named by `environment`.
 3. Logs in to Amazon ECR.
 4. Deletes every other image in the ECR repository `ecr_repository`: tagged images other than `latest`, and untagged images. Only the `latest` image is kept.
 5. Sets up Docker Buildx.
@@ -69,8 +68,7 @@ File: [.github/workflows/build-push-ecr.yaml](.github/workflows/build-push-ecr.y
 
 | Name | Required | Default | Description |
 | --- | --- | --- | --- |
-| `aws_account_id` | Yes | — | AWS account ID that owns the ECR repository. Declared but not read by the current workflow; the role comes from `AWS_ROLE_ARN`. |
-| `aws_region` | Yes | — | AWS region of the ECR repository and the region used for OIDC authentication. |
+| `environment` | No | `ci` | GitHub environment the job runs in. The job reads `vars.AWS_REGION` from it, and its protection rules apply. |
 | `ecr_repository` | Yes | — | ECR repository name, not the full URI. For example `my-app`. |
 | `context` | No | `.` | Docker build context, relative to the repository root. |
 | `dockerfile` | No | `Dockerfile` | Path to the Dockerfile, relative to the repository root. |
@@ -79,11 +77,15 @@ File: [.github/workflows/build-push-ecr.yaml](.github/workflows/build-push-ecr.y
 
 ---
 
-## Secrets
+## Variables
 
-| Name | Required | Description |
+The job reads these variables from the GitHub environment named by `environment`. Set them in the caller repository. The workflow takes no secrets.
+
+| Name | Scope | Description |
 | --- | --- | --- |
-| `AWS_ROLE_ARN` | Yes | ARN of the IAM role the workflow assumes through GitHub OIDC. |
+| `AWS_ACCOUNT_ID` | Environment | AWS account ID that contains the OIDC role and the ECR repository. |
+| `AWS_OIDC_ROLE_NAME` | Environment | Name of the IAM role assumed through GitHub OIDC. Pass the name only, not the ARN. |
+| `AWS_REGION` | Environment | AWS region of the ECR repository and the region used for OIDC authentication. |
 
 ---
 
@@ -103,16 +105,17 @@ The workflow requests `contents: read` and `id-token: write`. A reusable workflo
 
 Before the workflow can run successfully:
 
+- **GitHub environment:** the caller repository must have an environment named by `environment` (`ci` by default), with the variables `AWS_ACCOUNT_ID`, `AWS_OIDC_ROLE_NAME`, and `AWS_REGION` set.
 - **ECR repository:** the repository named by `ecr_repository` must already exist in the account and region. The workflow pushes to it and does not create it.
 - **Dockerfile:** the file at `dockerfile` must exist in the calling repository, and `context` must contain everything it copies.
-- **OIDC trust:** the IAM role in `AWS_ROLE_ARN` must trust GitHub's OIDC provider for the calling repository.
+- **OIDC trust:** the IAM role `<AWS_OIDC_ROLE_NAME>` in account `<AWS_ACCOUNT_ID>` must trust GitHub's OIDC provider for the calling repository.
 - **IAM permissions:** the role needs `ecr:GetAuthorizationToken` and, on the repository, `ecr:BatchCheckLayerAvailability`, `ecr:InitiateLayerUpload`, `ecr:UploadLayerPart`, `ecr:CompleteLayerUpload`, `ecr:PutImage`, `ecr:ListImages`, and `ecr:BatchDeleteImage`.
 
 ---
 
 ## Example usage
 
-This caller runs on pushes to `main`. It passes the image settings as inputs and the role ARN as a secret.
+This caller runs on pushes to `main`. It passes the image settings as inputs. The account, role, and region come from the `ci` environment variables.
 
 ```yaml
 name: Build and Push Image
@@ -131,15 +134,12 @@ jobs:
   build-and-push:
     uses: subhamay-bhattacharyya-gha/ecr-build-push-reusable-wf/.github/workflows/build-push-ecr.yaml@main
     with:
-      aws_account_id: "123456789012"
-      aws_region: us-east-1
+      environment: ci
       ecr_repository: my-app
       context: .
       dockerfile: Dockerfile
       platforms: linux/arm64
       runner: ubuntu-24.04-arm
-    secrets:
-      AWS_ROLE_ARN: ${{ secrets.AWS_ROLE_ARN }}
 ```
 
 Pin `@main` to a release tag (for example `@v1.0.0`) in production callers.
