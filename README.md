@@ -17,16 +17,18 @@
 
 ---
 
-A reusable GitHub Actions workflow that packages an AWS Lambda function from a folder in the calling repository, uploads the package to S3, and updates the function code. All environment-specific values are passed in as inputs, so the same workflow works across accounts, regions, and runtimes.
+A reusable GitHub Actions workflow that builds a Docker image from the calling repository, pushes it to an Amazon ECR repository, and authenticates to AWS with GitHub OIDC. All environment-specific values are passed in as inputs, so the same workflow works across accounts, regions, and repositories.
 
 ---
 
 ## Contents
 
 - [What it does](#what-it-does)
-- [Workflow: `build-deploy-lambda.yaml`](#workflow-build-deploy-lambdayaml)
+- [Workflow: `build-push-ecr.yaml`](#workflow-build-push-ecryaml)
 - [Inputs](#inputs)
+- [Secrets](#secrets)
 - [Outputs](#outputs)
+- [Permissions](#permissions)
 - [Prerequisites](#prerequisites)
 - [Example usage](#example-usage)
 - [Repository layout](#repository-layout)
@@ -38,52 +40,59 @@ A reusable GitHub Actions workflow that packages an AWS Lambda function from a f
 
 ## What it does
 
-For the function named by `function_base_name`, the workflow:
+The workflow runs one job, `build-and-push`, on the runner given by `runner`. It:
 
 1. Checks out the calling repository.
-2. Validates the inputs and confirms the `functions_root` folder exists.
-3. Sets up Python at `python_version`.
-4. Authenticates to AWS with GitHub OIDC by assuming `arn:aws:iam::<aws_account_id>:role/<aws_oidc_role_name>`.
-5. Installs `requirements.txt` (if present) into a build directory.
-6. Copies the function source over the dependencies, removes `requirements.txt` and `__pycache__`, and zips the result.
-7. Uploads the zip to `s3://<s3_bucket_name>/<deployed name>/<deployed name>-<commit SHA>.zip`.
-8. Runs `aws lambda update-function-code` on the deployed function with the same zip and waits until the function is updated.
+2. Assumes the IAM role in the `AWS_ROLE_ARN` secret through GitHub OIDC, in the region given by `aws_region`.
+3. Logs in to Amazon ECR.
+4. Sets up Docker Buildx.
+5. Builds the image from `context` using `dockerfile` for `platforms`, then pushes two tags to the ECR repository `ecr_repository`:
+   - `<registry>/<ecr_repository>:<commit SHA>`
+   - `<registry>/<ecr_repository>:latest`
 
-The deployed name is `<function_base_name>-<environment>-<aws_region>`, for example `test-lambda-devl-us-east-1`. The source folder is the `functions_root` input as passed by the caller, for example `lambda/test-lambda`.
-
-Each run writes the S3 URI and function name to the job summary.
+Build layers are cached in GitHub Actions cache (`type=gha`).
 
 ---
 
-## Workflow: `build-deploy-lambda.yaml`
+## Workflow: `build-push-ecr.yaml`
 
 The workflow is triggered by `workflow_call`. It is not run directly; a caller workflow invokes it with `uses:`.
 
-File: [.github/workflows/build-deploy-lambda.yaml](.github/workflows/build-deploy-lambda.yaml)
+File: [.github/workflows/build-push-ecr.yaml](.github/workflows/build-push-ecr.yaml)
 
-### Inputs
+---
+
+## Inputs
 
 | Name | Required | Default | Description |
 | --- | --- | --- | --- |
-| `function_base_name` | Yes | — | Lambda function base name. Used to build the deployed function name `<function_base_name>-<environment>-<aws_region>`. |
-| `s3_bucket_name` | Yes | — | S3 bucket that stores the deployment packages. |
-| `aws_region` | Yes | — | AWS region for OIDC authentication, S3, and Lambda. |
-| `aws_account_id` | Yes | — | AWS account ID that contains the OIDC role. |
-| `aws_oidc_role_name` | Yes | — | Name of the IAM role assumed through GitHub OIDC. Pass the name only, not the ARN. |
-| `python_version` | No | `3.12` | Python version used to install requirements and build the package. |
-| `functions_root` | Yes | — | Source folder of the function, relative to the repository root. Holds the function code and optional `requirements.txt`. Pass the full path, for example `lambda/test-lambda`. |
-| `environment` | No | `ci` | GitHub environment the job runs in. Controls which environment secrets and protection rules apply. Also part of the deployed function name. |
-| `runner` | No | `ubuntu-26.04` | Runner label for the job. |
+| `aws_account_id` | Yes | — | AWS account ID that owns the ECR repository. Declared but not read by the current workflow; the role comes from `AWS_ROLE_ARN`. |
+| `aws_region` | Yes | — | AWS region of the ECR repository and the region used for OIDC authentication. |
+| `ecr_repository` | Yes | — | ECR repository name, not the full URI. For example `my-app`. |
+| `context` | No | `.` | Docker build context, relative to the repository root. |
+| `dockerfile` | No | `Dockerfile` | Path to the Dockerfile, relative to the repository root. |
+| `platforms` | No | `linux/arm64` | Target platforms for the image, comma-separated. For example `linux/amd64,linux/arm64`. |
+| `runner` | No | `ubuntu-24.04-arm` | Runner label for the job. Pick a runner whose architecture matches `platforms`, or use emulation. |
 
-### Outputs
+---
 
-| Name | Description |
-| --- | --- |
-| `s3_uri` | S3 URI of the uploaded Lambda package. |
+## Secrets
 
-### Permissions
+| Name | Required | Description |
+| --- | --- | --- |
+| `AWS_ROLE_ARN` | Yes | ARN of the IAM role the workflow assumes through GitHub OIDC. |
 
-The workflow requests `contents: read` and `id-token: write`. A reusable workflow can only receive permissions that the caller grants, so the caller must include both.
+---
+
+## Outputs
+
+The workflow declares no outputs. The image URI is not returned to the caller; the caller can build it from the registry, `ecr_repository`, and the commit SHA.
+
+---
+
+## Permissions
+
+The workflow requests `contents: read` and `id-token: write`. A reusable workflow can only receive permissions that the caller grants, so the caller must include both in its own `permissions:` block (at workflow or job level).
 
 ---
 
@@ -91,107 +100,44 @@ The workflow requests `contents: read` and `id-token: write`. A reusable workflo
 
 Before the workflow can run successfully:
 
-- **Function folder:** the folder passed as `functions_root` (for example `lambda/test-lambda`) must exist in the calling repository. Put dependencies in `requirements.txt` in that folder.
-- **Lambda function:** a function named `<function_base_name>-<environment>-<aws_region>` must already exist in the target account and region. The workflow updates its code and does not create it.
-- **S3 bucket:** the bucket must exist and the OIDC role must allow `s3:PutObject` on it.
-- **OIDC trust:** the IAM role must trust GitHub's OIDC provider for the calling repository.
-- **IAM permissions:** the role needs `lambda:UpdateFunctionCode` and `lambda:GetFunction` (used by the wait step) on the function.
+- **ECR repository:** the repository named by `ecr_repository` must already exist in the account and region. The workflow pushes to it and does not create it.
+- **Dockerfile:** the file at `dockerfile` must exist in the calling repository, and `context` must contain everything it copies.
+- **OIDC trust:** the IAM role in `AWS_ROLE_ARN` must trust GitHub's OIDC provider for the calling repository.
+- **IAM permissions:** the role needs `ecr:GetAuthorizationToken` and, on the repository, `ecr:BatchCheckLayerAvailability`, `ecr:InitiateLayerUpload`, `ecr:UploadLayerPart`, `ecr:CompleteLayerUpload`, and `ecr:PutImage`.
 
 ---
 
 ## Example usage
 
-This caller reads its configuration from repository and organization variables and runs only from `workflow_dispatch`. Set these variables before running it:
-
-| Variable | Scope | Used for |
-| --- | --- | --- |
-| `AWS_ACCOUNT_ID` | Repository | `aws_account_id` |
-| `AWS_REGION` | Repository | `aws_region` |
-| `LAMBDA_PACKAGES_S3_BUCKET_NAME` | Repository | `s3_bucket_name` |
-| `PYTHON_VERSION` | Organization | `python_version` |
-| `AWS_OIDC_ROLE_NAME` | Organization | `aws_oidc_role_name` |
+This caller runs on pushes to `main`. It passes the image settings as inputs and the role ARN as a secret.
 
 ```yaml
-name: Build and Deploy Lambda
-run-name: Deploy Lambda ${{ inputs.function_base_name || 'test-lambda' }} by ${{ github.actor }}
+name: Build and Push Image
+run-name: Build and push ${{ github.repository }} by ${{ github.actor }}
 
 on:
-  workflow_dispatch:
-    inputs:
-      function_base_name:
-        description: Lambda function base name. The deployed name is <base>-<AWS_ENVIRONMENT>-<AWS_REGION>.
-        type: string
-        required: false
-        default: test-lambda
-      environment:
-        description: "GitHub environment to deploy into"
-        required: true
-        type: choice
-        default: devl
-        options:
-          - ci
-          - devl
-          - test
-          - prod
+  push:
+    branches:
+      - main
 
 permissions:
   contents: read
   id-token: write
 
 jobs:
-  config:
-    name: Read environment variables
-    runs-on: ubuntu-26.04
-    environment: ${{ inputs.environment }}
-    outputs:
-      function_name: ${{ steps.read.outputs.function_name }}
-      s3_bucket_name: ${{ steps.read.outputs.s3_bucket_name }}
-      aws_region: ${{ steps.read.outputs.aws_region }}
-      aws_account_id: ${{ steps.read.outputs.aws_account_id }}
-      aws_oidc_role_name: ${{ steps.read.outputs.aws_oidc_role_name }}
-      python_version: ${{ steps.read.outputs.python_version }}
-    steps:
-      - name: Read variables from environment
-        id: read
-        env:
-          FUNCTION_BASE_NAME: ${{ inputs.function_base_name || 'test-lambda' }}
-          AWS_ENVIRONMENT: ${{ vars.AWS_ENVIRONMENT }}
-          AWS_REGION: ${{ vars.AWS_REGION }}
-        run: |
-          {
-            echo "function_name=${FUNCTION_BASE_NAME}-${AWS_ENVIRONMENT}-${AWS_REGION}"
-            echo "s3_bucket_name=${{ vars.LAMBDA_PACKAGES_S3_BUCKET_NAME }}"
-            echo "aws_region=${AWS_REGION}"
-            echo "aws_account_id=${{ vars.AWS_ACCOUNT_ID }}"
-            echo "aws_oidc_role_name=${{ vars.AWS_OIDC_ROLE_NAME }}"
-            echo "python_version=${{ vars.PYTHON_VERSION }}"
-          } >> "$GITHUB_OUTPUT"
-
-  deploy:
-    name: Build and deploy test-lambda
-    needs: config
-    uses: subhamay-bhattacharyya-gha/ecr-build-push-reusable-wf/.github/workflows/build-deploy-lambda.yaml@feature/GHA-0002-initial-release-build-lam
+  build-and-push:
+    uses: subhamay-bhattacharyya-gha/ecr-build-push-reusable-wf/.github/workflows/build-push-ecr.yaml@main
     with:
-      function_base_name: ${{ inputs.function_base_name || 'test-lambda' }}
-      s3_bucket_name: ${{ needs.config.outputs.s3_bucket_name }}
-      aws_region: ${{ needs.config.outputs.aws_region }}
-      aws_account_id: ${{ needs.config.outputs.aws_account_id }}
-      aws_oidc_role_name: ${{ needs.config.outputs.aws_oidc_role_name }}
-      python_version: ${{ needs.config.outputs.python_version }}
-      functions_root: lambda/${{ inputs.function_base_name || 'test-lambda' }}
-      environment: ${{ inputs.environment }}
-      runner: ubuntu-26.04
-
-  summary:
-    name: Show deployed package
-    needs: deploy
-    runs-on: ubuntu-26.04
-    steps:
-      - name: Print S3 URI
-        run: 'echo "Deployed package: ${{ needs.deploy.outputs.s3_uri }}"'
+      aws_account_id: "123456789012"
+      aws_region: us-east-1
+      ecr_repository: my-app
+      context: .
+      dockerfile: Dockerfile
+      platforms: linux/arm64
+      runner: ubuntu-24.04-arm
+    secrets:
+      AWS_ROLE_ARN: ${{ secrets.AWS_ROLE_ARN }}
 ```
-
-The `s3_uri` output comes from the called workflow's `package` job. The caller reads it as `needs.<caller job>.outputs.s3_uri`, as the `summary` job does.
 
 Pin `@main` to a release tag (for example `@v1.0.0`) in production callers.
 
@@ -202,13 +148,13 @@ Pin `@main` to a release tag (for example `@v1.0.0`) in production callers.
 ```text
 .github/
   workflows/
-    build-deploy-lambda.yaml   # The reusable workflow
-    release.yaml               # semantic-release on push to main
-    create-branch.yaml         # Creates a feature branch when an issue is assigned
-    notify.yaml                # Slack notification on new issues and PRs
-    claude.yaml                # Claude Code on @claude mentions
-scripts/plugins/               # Custom semantic-release plugins
-CHANGELOG.md                   # Generated by semantic-release
+    build-push-ecr.yaml       # The reusable workflow
+    release.yaml              # semantic-release on push to main
+    create-branch.yaml        # Creates a feature branch when an issue is assigned
+    notify.yaml               # Slack notification on new issues and PRs
+    claude.yaml               # Claude Code on @claude mentions
+scripts/plugins/              # Custom semantic-release plugins
+CHANGELOG.md                  # Generated by semantic-release
 ```
 
 ---
