@@ -26,7 +26,7 @@ The main artifact is the workflow. Any change to its inputs, secrets, outputs, o
 - Build caching uses `type=gha`. Keep it unless the user asks to change it.
 - When you add, rename, or remove an input or secret, update all of these together: the `on.workflow_call` block, the README inputs table and caller example, and this file.
 - Defaults that are visible to callers (`platforms: linux/arm64`, `runner: ubuntu-24.04-arm`, `dockerfile: Dockerfile`, `context: "."`) are part of the public interface. Change them only with a `feat!:` or a `BREAKING CHANGE:` note in the commit.
-- Pin third-party actions to the major versions already used in this repo: `actions/checkout@v4`, `aws-actions/configure-aws-credentials@v4`, `aws-actions/amazon-ecr-login@v2`, `docker/setup-buildx-action@v3`, `docker/build-push-action@v6`. Do not add an action at a new major version without checking its Node runtime and the version already in use.
+- Pin third-party actions to versions that run on Node 24. GitHub is deprecating Node 20 actions, and the runner warns when one runs. Current pins: `actions/checkout@v7.0.1`, `aws-actions/configure-aws-credentials@v6`, `aws-actions/amazon-ecr-login@v2`, `docker/setup-buildx-action@v4`, `docker/build-push-action@v7`. Before adding or bumping an action, check its `action.yml` for `using: node24`.
 
 ## Validating changes
 
